@@ -226,6 +226,11 @@ QImage Rasterizer::RenderScene()
             std::array<Vertex, 3> proj_verts;
             Triangle proj_tri = projectTriangleFromWorldtoPixelSpace(proj_mat, view_mat, p, t, proj_verts);
 
+            // back face culling: screen-space signed area < 0 means front-facing (Y is flipped)
+            float signed_area = (proj_verts[1].m_pos.x - proj_verts[0].m_pos.x) * (proj_verts[2].m_pos.y - proj_verts[0].m_pos.y)
+                              - (proj_verts[1].m_pos.y - proj_verts[0].m_pos.y) * (proj_verts[2].m_pos.x - proj_verts[0].m_pos.x);
+            if (signed_area >= 0) continue;
+
             // now proj_tri's bounding boxes are initialized
             p.computeBoundingBoxes(proj_tri, proj_verts);
 
