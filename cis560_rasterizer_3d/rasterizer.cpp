@@ -1,6 +1,6 @@
 // Uncomment to enable per-frame timing breakdown.
 // Per-pixel sections (bary_zbuf/interp/texture/shade_write) add ~5ms overhead — disable for clean benchmarks.
-#define PROFILE_RENDER
+// #define PROFILE_RENDER
 
 #include <chrono>
 #ifdef PROFILE_RENDER
@@ -53,7 +53,7 @@ BarycentricWeights Rasterizer::ComputeBarycentricWeights(const Polygon& p,
     float s3 = computeSubTriangleArea(fragPos, v2, v1) / s;
     float z = 0.f;
 
-    return BarycentricWeights(s1, s2, s3, z);
+    return BarycentricWeights(s1, s2, s3, 0.f, 0.f, 0.f, z);
 }
 
 bool Rasterizer::ConsultAndWriteToZBuffer(const int x, const int y, const float candidate_z) {
@@ -109,34 +109,24 @@ BarycentricWeights Rasterizer::perspectiveCorrectBarycentricWeights(const Triang
     float s2 = computeSubTriangleArea(fragPos, v1, v3) / s;
     float s3 = computeSubTriangleArea(fragPos, v2, v1) / s;
 
-    float z1 = pv[0].m_pos.z;
-    float z2 = pv[1].m_pos.z;
-    float z3 = pv[2].m_pos.z;
+    // Precompute s/z terms once here so perspectiveCorrectInterpolateAttrib
+    // can reuse them without re-dividing (called 3x per pixel for u, v, normal).
+    const float ws1 = s1 / pv[0].m_pos.z;
+    const float ws2 = s2 / pv[1].m_pos.z;
+    const float ws3 = s3 / pv[2].m_pos.z;
 
-    return BarycentricWeights(s1, s2, s3, 1.f/(s1/z1 + s2/z2 + s3/z3));
+    return BarycentricWeights(s1, s2, s3, ws1, ws2, ws3, 1.f / (ws1 + ws2 + ws3));
 }
 
 // returns the same type that was put in
+// ws1/ws2/ws3 (= s/z) are precomputed in perspectiveCorrectBarycentricWeights,
+// so no per-call divisions here.
 template <typename T>
 T Rasterizer::perspectiveCorrectInterpolateAttrib(const T &v1attrib,
                                                   const T &v2attrib,
                                                   const T &v3attrib,
-                                                  const BarycentricWeights& bw,
-                                                  std::array<Vertex,3>& pv) const {
-    glm::vec2 v1(pv[0].m_pos.x, pv[0].m_pos.y);
-    glm::vec2 v2(pv[1].m_pos.x, pv[1].m_pos.y);
-    glm::vec2 v3(pv[2].m_pos.x, pv[2].m_pos.y);
-
-    float z1 = pv[0].m_pos.z;
-    float z2 = pv[1].m_pos.z;
-    float z3 = pv[2].m_pos.z;
-
-    float s1 = bw.s1;
-    float s2 = bw.s2;
-    float s3 = bw.s3;
-    float pc_z = bw.pc_z;
-
-    return pc_z*((v1attrib*s1/z1) + (v2attrib*s2/z2) + (v3attrib*s3/z3));
+                                                  const BarycentricWeights& bw) const {
+    return bw.pc_z * ((v1attrib * bw.ws1) + (v2attrib * bw.ws2) + (v3attrib * bw.ws3));
 }
 
 void Rasterizer::RenderTriangle(const Polygon& p,
@@ -170,6 +160,9 @@ void Rasterizer::RenderTriangle(const Polygon& p,
         ? reinterpret_cast<const QRgb*>(p.mp_texture->constBits()) : nullptr;
     const int texW = p.mp_texture ? p.mp_texture->width()  : 0;
     const int texH = p.mp_texture ? p.mp_texture->height() : 0;
+
+    // Lighting direction is constant for the entire triangle
+    const glm::vec4 viewDir = glm::normalize(-m_camera.m_forward);
 
     // does the bounding box go partially off the screen?
     int yStart = std::max(0,                  (int)std::ceil(minY));
@@ -207,25 +200,13 @@ void Rasterizer::RenderTriangle(const Polygon& p,
             if (!z_pass) continue;
 
             TSTART(tinterp);
-            float u = perspectiveCorrectInterpolateAttrib(vert0.m_uv[0],
-                                                          vert1.m_uv[0],
-                                                          vert2.m_uv[0],
-                                                          pc_bw,
-                                                          proj_verts);
-            float v = perspectiveCorrectInterpolateAttrib(vert0.m_uv[1],
-                                                          vert1.m_uv[1],
-                                                          vert2.m_uv[1],
-                                                          pc_bw,
-                                                          proj_verts);
-            glm::vec4 normal = perspectiveCorrectInterpolateAttrib(vert0.m_normal,
-                                                                   vert1.m_normal,
-                                                                   vert2.m_normal,
-                                                                   pc_bw,
-                                                                   proj_verts);
+            float u =          perspectiveCorrectInterpolateAttrib(vert0.m_uv[0], vert1.m_uv[0], vert2.m_uv[0], pc_bw);
+            float v =          perspectiveCorrectInterpolateAttrib(vert0.m_uv[1], vert1.m_uv[1], vert2.m_uv[1], pc_bw);
+            glm::vec4 normal = perspectiveCorrectInterpolateAttrib(vert0.m_normal, vert1.m_normal, vert2.m_normal, pc_bw);
             TACCUM(tinterp, interp_ms);
 
             TSTART(ttex);
-            float lambda = glm::clamp(glm::dot(normal, glm::normalize(-m_camera.m_forward)), 0.f, 1.f)*0.7 + 0.3;
+            float lambda = glm::clamp(glm::dot(normal, viewDir), 0.f, 1.f)*0.7 + 0.3;
             glm::vec3 color;
             if (texBits) {
                 const int X = (int)glm::min(texW * u,           (float)(texW - 1));
@@ -239,9 +220,10 @@ void Rasterizer::RenderTriangle(const Polygon& p,
             TACCUM(ttex, texture_ms);
 
             TSTART(twrite);
-            const int r = std::clamp((int)std::lround(color[0]), 0, 255);
-            const int g = std::clamp((int)std::lround(color[1]), 0, 255);
-            const int b = std::clamp((int)std::lround(color[2]), 0, 255);
+            // (int)(x + 0.5f) rounds to nearest without touching FPU rounding mode (std::lround does).
+            const int r = std::clamp((int)(color[0] + 0.5f), 0, 255);
+            const int g = std::clamp((int)(color[1] + 0.5f), 0, 255);
+            const int b = std::clamp((int)(color[2] + 0.5f), 0, 255);
             pixelBuf[scanline * (int)SCREEN_WIDTH + x_i] = 0xFF000000u | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
             TACCUM(twrite, shade_write_ms);
         }

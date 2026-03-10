@@ -8,8 +8,10 @@
 // #include "segment.h"
 
 struct BarycentricWeights {
-    float s1, s2, s3, pc_z;
-    BarycentricWeights(float, float, float, float);
+    float s1, s2, s3;     // raw barycentric weights
+    float ws1, ws2, ws3;  // s/z terms, precomputed once for perspective-correct interp
+    float pc_z;
+    BarycentricWeights(float, float, float, float, float, float, float);
 };
 
 // A Vertex is a point in space that defines one corner of a polygon.

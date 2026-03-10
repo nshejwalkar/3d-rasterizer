@@ -45,8 +45,8 @@ bool Segment::checkIntersection(int y, float* x) const {
 
 }
 
-BarycentricWeights::BarycentricWeights(float s1, float s2, float s3, float z)
-    : s1(s1), s2(s2), s3(s3), pc_z(z)
+BarycentricWeights::BarycentricWeights(float s1, float s2, float s3, float ws1, float ws2, float ws3, float z)
+    : s1(s1), s2(s2), s3(s3), ws1(ws1), ws2(ws2), ws3(ws3), pc_z(z)
 {}
 
 

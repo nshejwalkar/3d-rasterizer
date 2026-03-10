@@ -65,8 +65,7 @@ public:
     T perspectiveCorrectInterpolateAttrib(const T&,
                                           const T&,
                                           const T&,
-                                          const BarycentricWeights&,
-                                          std::array<Vertex,3>&) const;
+                                          const BarycentricWeights&) const;
 
     glm::vec4 perspectiveCorrectInterpolateAttrib(const glm::vec4&,
                                                   const glm::vec4&,
