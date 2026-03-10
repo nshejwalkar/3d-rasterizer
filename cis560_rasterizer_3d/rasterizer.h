@@ -4,7 +4,22 @@
 
 #include "constants.h"
 #include <vector>
+#include <chrono>
 #include "camera.h"
+
+// Holds per-frame timing breakdowns populated when PROFILE_RENDER is defined in rasterizer.cpp.
+// bary_zbuf/interp/texture/shade_write are per-pixel accumulators — adds ~5ms overhead per frame.
+struct RenderTimings {
+    double setup_ms       = 0;   // zbuffer reset + image creation/fill
+    double matrices_ms    = 0;   // view + proj matrix computation
+    double projection_ms  = 0;   // all triangle projection calls accumulated
+    double tri_setup_ms   = 0;   // RenderTriangle: bb + segment construction accumulated
+    double bary_zbuf_ms   = 0;   // per-pixel: barycentric weights + z-buffer test
+    double interp_ms      = 0;   // per-pixel: u/v/normal interpolation
+    double texture_ms     = 0;   // per-pixel: GetImageColor
+    double shade_write_ms = 0;   // per-pixel: lighting compute + clamp + pixel write
+    void reset() { *this = RenderTimings{}; }
+};
 
 class Rasterizer
 {
@@ -22,6 +37,7 @@ public:
     void resetZBuffer();
 
     Camera m_camera;
+    RenderTimings m_timings;
 
     Triangle projectTriangleFromWorldtoPixelSpace(const glm::mat4,
                                                   const glm::mat4,

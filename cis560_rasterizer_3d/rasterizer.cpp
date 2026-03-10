@@ -1,3 +1,18 @@
+// Uncomment to enable per-frame timing breakdown.
+// Per-pixel sections (bary_zbuf/interp/texture/shade_write) add ~5ms overhead — disable for clean benchmarks.
+#define PROFILE_RENDER
+
+#include <chrono>
+#ifdef PROFILE_RENDER
+using _Clock = std::chrono::high_resolution_clock;
+using _ms    = std::chrono::duration<double, std::milli>;
+#  define TSTART(v)    auto _t_##v = _Clock::now()
+#  define TACCUM(v, f) m_timings.f += _ms(_Clock::now() - _t_##v).count()
+#else
+#  define TSTART(v)
+#  define TACCUM(v, f)
+#endif
+
 #include "rasterizer.h"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -138,6 +153,7 @@ void Rasterizer::RenderTriangle(const Polygon& p,
     // does the bounding box go entirely off the screen?
     if (maxX <= 0.f || minX >= SCREEN_WIDTH || maxY <= 0.f || minY >= SCREEN_HEIGHT) return;
 
+    TSTART(tsetup);
     Vertex vert0 = proj_verts[0];
     Vertex vert1 = proj_verts[1];
     Vertex vert2 = proj_verts[2];
@@ -145,7 +161,8 @@ void Rasterizer::RenderTriangle(const Polygon& p,
     std::array<Segment, 3> segments = {Segment(vert0, vert1),
                                        Segment(vert0, vert2),
                                        Segment(vert1, vert2)};
-    
+    TACCUM(tsetup, tri_setup_ms);
+
     // does the bounding box go partially off the screen?
     int yStart = std::max(0,                  (int)std::ceil(minY));
     int yEnd   = std::min((int)SCREEN_HEIGHT, (int)std::ceil(maxY));
@@ -171,16 +188,17 @@ void Rasterizer::RenderTriangle(const Polygon& p,
         xStart = std::max(0, xStart);
         xEnd = std::min((int)SCREEN_WIDTH, xEnd);
 
-
         for (int x_i = xStart; x_i < xEnd; x_i++) {
 
             // BarycentricWeights bw = ComputeBarycentricWeights(p, t, glm::vec2(x_i, scanline));
             // FOR 3D: compute cand_z using bw
+            TSTART(tbary);
             const BarycentricWeights pc_bw = perspectiveCorrectBarycentricWeights(t, proj_verts, glm::vec2(x_i, scanline));
+            const bool z_pass = ConsultAndWriteToZBuffer(x_i, scanline, pc_bw.pc_z);
+            TACCUM(tbary, bary_zbuf_ms);
+            if (!z_pass) continue;
 
-            if (!ConsultAndWriteToZBuffer(x_i, scanline, pc_bw.pc_z)) {
-                continue;
-            }
+            TSTART(tinterp);
             float u = perspectiveCorrectInterpolateAttrib(vert0.m_uv[0],
                                                           vert1.m_uv[0],
                                                           vert2.m_uv[0],
@@ -196,14 +214,19 @@ void Rasterizer::RenderTriangle(const Polygon& p,
                                                                    vert2.m_normal,
                                                                    pc_bw,
                                                                    proj_verts);
-            float lambda = glm::clamp(glm::dot(normal, glm::normalize(-m_camera.m_forward)), 0.f, 1.f)*0.7 + 0.3;
+            TACCUM(tinterp, interp_ms);
 
+            TSTART(ttex);
+            float lambda = glm::clamp(glm::dot(normal, glm::normalize(-m_camera.m_forward)), 0.f, 1.f)*0.7 + 0.3;
             glm::vec3 color = GetImageColor({u,v}, p.mp_texture)*lambda;
+            TACCUM(ttex, texture_ms);
+
+            TSTART(twrite);
             int r = static_cast<int>(std::clamp(std::lround(color[0]), 0l, 255l));
             int g = static_cast<int>(std::clamp(std::lround(color[1]), 0l, 255l));
             int b = static_cast<int>(std::clamp(std::lround(color[2]), 0l, 255l));
-
             result.setPixelColor(x_i, scanline, QColor(r,g,b));
+            TACCUM(twrite, shade_write_ms);
         }
     }
 }
@@ -211,23 +234,31 @@ void Rasterizer::RenderTriangle(const Polygon& p,
 
 QImage Rasterizer::RenderScene()
 {
+#ifdef PROFILE_RENDER
+    m_timings.reset();
+#endif
+
+    TSTART(setup);
     resetZBuffer();
     QImage result(512, 512, QImage::Format_RGB32);
     // Fill the image with black pixels.
-
     result.fill(qRgb(0.f, 0.f, 0.f));
+    TACCUM(setup, setup_ms);
 
+    TSTART(matrices);
     // std::cout << "rerendered" << std::endl;
     // printCamera(m_camera);
     glm::mat4 view_mat = m_camera.viewMatrix();
     glm::mat4 proj_mat = m_camera.perspProjMatrix();
-
+    TACCUM(matrices, matrices_ms);
 
     for (Polygon &p : this->m_polygons) {
         for (const Triangle &t : p.m_tris) {
             // after this, the single triangle will be projected to screen space, its vertices inside proj_verts.
             std::array<Vertex, 3> proj_verts;
+            TSTART(proj);
             Triangle proj_tri = projectTriangleFromWorldtoPixelSpace(proj_mat, view_mat, p, t, proj_verts);
+            TACCUM(proj, projection_ms);
 
             // back face culling: screen-space signed area < 0 means front-facing (Y is flipped)
             float signed_area = (proj_verts[1].m_pos.x - proj_verts[0].m_pos.x) * (proj_verts[2].m_pos.y - proj_verts[0].m_pos.y)
@@ -238,6 +269,17 @@ QImage Rasterizer::RenderScene()
         }
     }
 
+#ifdef PROFILE_RENDER
+    LOG("--- Timing breakdown (ms) ---");
+    LOG("  setup (zbuf+img):  " << m_timings.setup_ms);
+    LOG("  matrices:          " << m_timings.matrices_ms);
+    LOG("  projection:        " << m_timings.projection_ms);
+    LOG("  tri_setup:         " << m_timings.tri_setup_ms);
+    LOG("  bary+zbuf:         " << m_timings.bary_zbuf_ms);
+    LOG("  interp:            " << m_timings.interp_ms);
+    LOG("  texture:           " << m_timings.texture_ms);
+    LOG("  shade+write:       " << m_timings.shade_write_ms);
+#endif
 
     return result;
 }
