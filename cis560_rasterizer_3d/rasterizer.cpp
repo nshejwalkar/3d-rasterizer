@@ -163,6 +163,14 @@ void Rasterizer::RenderTriangle(const Polygon& p,
                                        Segment(vert1, vert2)};
     TACCUM(tsetup, tri_setup_ms);
 
+    // Cache raw pointers once per triangle — avoids Qt per-pixel overhead on texture reads and pixel writes.
+    // QImage backing store is already in memory; constBits()/bits() just gives us the flat array pointer.
+    uint32_t* const pixelBuf  = reinterpret_cast<uint32_t*>(result.bits());
+    const QRgb* const texBits = p.mp_texture
+        ? reinterpret_cast<const QRgb*>(p.mp_texture->constBits()) : nullptr;
+    const int texW = p.mp_texture ? p.mp_texture->width()  : 0;
+    const int texH = p.mp_texture ? p.mp_texture->height() : 0;
+
     // does the bounding box go partially off the screen?
     int yStart = std::max(0,                  (int)std::ceil(minY));
     int yEnd   = std::min((int)SCREEN_HEIGHT, (int)std::ceil(maxY));
@@ -218,14 +226,23 @@ void Rasterizer::RenderTriangle(const Polygon& p,
 
             TSTART(ttex);
             float lambda = glm::clamp(glm::dot(normal, glm::normalize(-m_camera.m_forward)), 0.f, 1.f)*0.7 + 0.3;
-            glm::vec3 color = GetImageColor({u,v}, p.mp_texture)*lambda;
+            glm::vec3 color;
+            if (texBits) {
+                const int X = (int)glm::min(texW * u,           (float)(texW - 1));
+                const int Y = (int)glm::min(texH * (1.0f - v),  (float)(texH - 1));
+                const QRgb rgb = texBits[Y * texW + X];
+                color = glm::vec3(qRed(rgb), qGreen(rgb), qBlue(rgb));
+            } else {
+                color = glm::vec3(255.f, 255.f, 255.f);
+            }
+            color *= lambda;
             TACCUM(ttex, texture_ms);
 
             TSTART(twrite);
-            int r = static_cast<int>(std::clamp(std::lround(color[0]), 0l, 255l));
-            int g = static_cast<int>(std::clamp(std::lround(color[1]), 0l, 255l));
-            int b = static_cast<int>(std::clamp(std::lround(color[2]), 0l, 255l));
-            result.setPixelColor(x_i, scanline, QColor(r,g,b));
+            const int r = std::clamp((int)std::lround(color[0]), 0, 255);
+            const int g = std::clamp((int)std::lround(color[1]), 0, 255);
+            const int b = std::clamp((int)std::lround(color[2]), 0, 255);
+            pixelBuf[scanline * (int)SCREEN_WIDTH + x_i] = 0xFF000000u | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
             TACCUM(twrite, shade_write_ms);
         }
     }

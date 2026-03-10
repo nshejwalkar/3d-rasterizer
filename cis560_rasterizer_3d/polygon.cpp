@@ -72,10 +72,10 @@ glm::vec3 GetImageColor(const glm::vec2 &uv_coord, const QImage* const image)
 {
     if(image)
     {
-        int X = glm::min(image->width() * uv_coord.x, image->width() - 1.0f);
-        int Y = glm::min(image->height() * (1.0f - uv_coord.y), image->height() - 1.0f);
-        QColor color = image->pixel(X, Y);
-        return glm::vec3(color.red(), color.green(), color.blue());
+        int X = (int)glm::min(image->width()  * uv_coord.x,          image->width()  - 1.0f);
+        int Y = (int)glm::min(image->height() * (1.0f - uv_coord.y), image->height() - 1.0f);
+        QRgb rgb = reinterpret_cast<const QRgb*>(image->constBits())[Y * image->width() + X];
+        return glm::vec3(qRed(rgb), qGreen(rgb), qBlue(rgb));
     }
     return glm::vec3(255.f, 255.f, 255.f);
 }
