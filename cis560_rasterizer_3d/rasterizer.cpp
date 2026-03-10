@@ -128,8 +128,15 @@ void Rasterizer::RenderTriangle(const Polygon& p,
                                 const Triangle& t,
                                 std::array<Vertex,3>& proj_verts,
                                 QImage& result) {
-    // we have already computed all bounding boxes
-    if (t.offScreen) {/*LOG("OFFSCREEN");*/ return;}
+    
+    // compute bounding box of the triangle
+    const float minX = std::min({proj_verts[0].m_pos.x, proj_verts[1].m_pos.x, proj_verts[2].m_pos.x});
+    const float maxX = std::max({proj_verts[0].m_pos.x, proj_verts[1].m_pos.x, proj_verts[2].m_pos.x});
+    const float minY = std::min({proj_verts[0].m_pos.y, proj_verts[1].m_pos.y, proj_verts[2].m_pos.y});
+    const float maxY = std::max({proj_verts[0].m_pos.y, proj_verts[1].m_pos.y, proj_verts[2].m_pos.y});
+    
+    // does the bounding box go entirely off the screen?
+    if (maxX <= 0.f || minX >= SCREEN_WIDTH || maxY <= 0.f || minY >= SCREEN_HEIGHT) return;
 
     Vertex vert0 = proj_verts[0];
     Vertex vert1 = proj_verts[1];
@@ -138,23 +145,19 @@ void Rasterizer::RenderTriangle(const Polygon& p,
     std::array<Segment, 3> segments = {Segment(vert0, vert1),
                                        Segment(vert0, vert2),
                                        Segment(vert1, vert2)};
-
-    int yStart = (int)std::ceil(t.m_boundingBox.minY);  // should round up to nearest int
-    int yEnd = (int)std::ceil(t.m_boundingBox.maxY);
-
-    // does the bounding box go partially outside the screen? (it wouldn't entirely, because we would have set t.offScreen)
-    yStart = std::max(0, yStart);
-    yEnd = std::min((int)SCREEN_HEIGHT, yEnd);
+    
+    // does the bounding box go partially off the screen?
+    int yStart = std::max(0,                  (int)std::ceil(minY));
+    int yEnd   = std::min((int)SCREEN_HEIGHT, (int)std::ceil(maxY));
 
     for (int scanline = yStart; scanline < yEnd; scanline++) {
-        // for every scanline, check all three segments of the triangle for intersection. have two stack floats to store them
         float xLeft = SCREEN_WIDTH;
         float xRight = 0.f;
 
         for (const Segment& segment : segments) {
             float xInt;
             if (segment.checkIntersection(scanline, &xInt)) {
-                if (t.m_boundingBox.minX <= xInt && xInt <= t.m_boundingBox.maxX) {
+                if (minX <= xInt && xInt <= maxX) {
                     xLeft = std::min(xLeft, xInt);
                     xRight = std::max(xRight, xInt);
                 }
@@ -230,9 +233,6 @@ QImage Rasterizer::RenderScene()
             float signed_area = (proj_verts[1].m_pos.x - proj_verts[0].m_pos.x) * (proj_verts[2].m_pos.y - proj_verts[0].m_pos.y)
                               - (proj_verts[1].m_pos.y - proj_verts[0].m_pos.y) * (proj_verts[2].m_pos.x - proj_verts[0].m_pos.x);
             if (signed_area >= 0) continue;
-
-            // now proj_tri's bounding boxes are initialized
-            p.computeBoundingBoxes(proj_tri, proj_verts);
 
             RenderTriangle(p, proj_tri, proj_verts, result);
         }

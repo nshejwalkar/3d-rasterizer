@@ -50,53 +50,6 @@ BarycentricWeights::BarycentricWeights(float s1, float s2, float s3, float z)
 {}
 
 
-void Polygon::computeBoundingBoxes(Triangle& t) const {
-    t.offScreen = false;
-
-    const glm::vec4& p1 = this->m_verts[t.m_indices[0]].m_pos;
-    const glm::vec4& p2 = this->m_verts[t.m_indices[1]].m_pos;
-    const glm::vec4& p3 = this->m_verts[t.m_indices[2]].m_pos;
-
-    // these store the floats of the bb sides
-    const float minXf = std::min({p1[0], p2[0], p3[0]});
-    const float maxXf = std::max({p1[0], p2[0], p3[0]});
-    const float minYf = std::min({p1[1], p2[1], p3[1]});
-    const float maxYf = std::max({p1[1], p2[1], p3[1]});
-
-    // if any side is outside [0,W) x [0,H), dont render the triangle
-    if (maxXf <= 0.f || minXf >= float(SCREEN_WIDTH) || maxYf <= 0.f || minYf >= float(SCREEN_HEIGHT)) {
-        t.offScreen = true;
-    }
-
-    t.m_boundingBox.minX = minXf;
-    t.m_boundingBox.maxX = maxXf;
-    t.m_boundingBox.minY = minYf;
-    t.m_boundingBox.maxY = maxYf;
-}
-
-void Polygon::computeBoundingBoxes(Triangle& t, const std::array<Vertex,3>& pv) const {
-    t.offScreen = false;
-
-    const glm::vec4& p1 = pv[0].m_pos;
-    const glm::vec4& p2 = pv[1].m_pos;
-    const glm::vec4& p3 = pv[2].m_pos;
-
-    // these store the floats of the bb sides
-    const float minXf = std::min({p1[0], p2[0], p3[0]});
-    const float maxXf = std::max({p1[0], p2[0], p3[0]});
-    const float minYf = std::min({p1[1], p2[1], p3[1]});
-    const float maxYf = std::max({p1[1], p2[1], p3[1]});
-
-    // if any side is outside [0,W) x [0,H), dont render the triangle
-    if (maxXf <= 0.f || minXf >= float(SCREEN_WIDTH) || maxYf <= 0.f || minYf >= float(SCREEN_HEIGHT)) {
-        t.offScreen = true;
-    }
-
-    t.m_boundingBox.minX = minXf;
-    t.m_boundingBox.maxX = maxXf;
-    t.m_boundingBox.minY = minYf;
-    t.m_boundingBox.maxY = maxYf;
-}
 
 void Polygon::Triangulate()
 {
@@ -137,9 +90,6 @@ Polygon::Polygon(const QString& name, const std::vector<glm::vec4>& pos, const s
         m_verts.push_back(Vertex(pos[i], col[i], glm::vec4(), glm::vec2()));
     }
     Triangulate();
-    for (Triangle& t : m_tris) {
-        computeBoundingBoxes(t);
-    }
 }
 
 // Creates a regular polygon with a number of sides indicated by the "sides" input integer.
@@ -161,9 +111,6 @@ Polygon::Polygon(const QString& name, int sides, glm::vec3 color, glm::vec4 pos,
     }
 
     Triangulate();
-    for (Triangle& t : m_tris) {
-        computeBoundingBoxes(t);
-    }
 }
 
 Polygon::Polygon(const QString &name)

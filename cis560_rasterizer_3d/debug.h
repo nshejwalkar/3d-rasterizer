@@ -30,7 +30,7 @@ inline void printTriangle(const Polygon& p, const Triangle& t) {
 
 }
 
-inline void printTriangle(const Polygon& p, const Triangle& t, const std::array<Vertex, 3>& pv) {
+inline void printTriangle(const Polygon&, const Triangle&, const std::array<Vertex, 3>& pv) {
     printVertex(pv[0]);
     printVertex(pv[1]);
     printVertex(pv[2]);
@@ -52,14 +52,13 @@ inline void printCamera(const Camera& c) {
 
 }
 
-inline void drawBoundingBox(const Triangle& t, QImage& result) {
-    if (t.offScreen) return;
-    for (int x = t.m_boundingBox.minX; x < t.m_boundingBox.maxX; x++) {
-        result.setPixelColor(x, (int)t.m_boundingBox.minY, QColor(0,255,0));
-        result.setPixelColor(x, (int)t.m_boundingBox.maxY, QColor(0,255,0));
+inline void drawBoundingBox(float minX, float maxX, float minY, float maxY, QImage& result) {
+    for (int x = (int)minX; x < (int)maxX; x++) {
+        result.setPixelColor(x, (int)minY, QColor(0,255,0));
+        result.setPixelColor(x, (int)maxY, QColor(0,255,0));
     }
-    for (int y = t.m_boundingBox.minY; y < t.m_boundingBox.maxY; y++) {
-        result.setPixelColor((int)t.m_boundingBox.minX, y, QColor(0,255,0));
-        result.setPixelColor((int)t.m_boundingBox.maxX, y, QColor(0,255,0));
+    for (int y = (int)minY; y < (int)maxY; y++) {
+        result.setPixelColor((int)minX, y, QColor(0,255,0));
+        result.setPixelColor((int)maxX, y, QColor(0,255,0));
     }
 }

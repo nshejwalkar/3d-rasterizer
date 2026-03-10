@@ -50,18 +50,6 @@ struct Triangle
     // The indices correspond to the std::vector of Vertices stored in the Polygon
     // which stores this Triangle
     unsigned int m_indices[3];
-
-    struct BoundingBox {
-        float minX, maxX, minY, maxY;
-    };
-
-    BoundingBox m_boundingBox;
-    bool offScreen = false;  // depends on the bounding box
-
-    // std::array<Vertex,3> m_verts;
-    // the segments/sides of the triangle
-    // std::array<Segment,3> m_segments;  // created automatically at initialization
-
 };
 
 
@@ -73,10 +61,6 @@ public:
     std::vector<Triangle> m_tris;
     // The list of Vertices that define this polygon. This is already filled by the Polygon constructor.
     std::vector<Vertex> m_verts;
-    // The above list of triangles, after they've been projected to pixel space. changes every re-render
-    std::vector<Triangle> m_proj_tris;
-    // Same thing but for verts.
-    std::vector<Vertex> m_proj_verts;
     // The name of this polygon, primarily to help you debug
     QString m_name;
     // The image that can be read to determine pixel color when used in conjunction with UV coordinates
@@ -94,13 +78,9 @@ public:
     Polygon(const Polygon& p);  // copy
     ~Polygon();
 
-    // TODO: Complete the body of Triangulate() in polygon.cpp
+    // Complete the body of Triangulate() in polygon.cpp
     // Creates a set of triangles that, when combined, fill the area of this convex polygon.
     void Triangulate();
-
-    // computes the min x, max x, min y, max y for each Triangle in m_tris
-    void computeBoundingBoxes(Triangle&) const;
-    void computeBoundingBoxes(Triangle&, const std::array<Vertex,3>&) const;
 
     // Copies the input QImage into this Polygon's texture
     void SetTexture(QImage*);
