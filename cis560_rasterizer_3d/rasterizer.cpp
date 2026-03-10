@@ -1,5 +1,7 @@
 // Uncomment to enable per-frame timing breakdown.
 // Per-pixel sections (bary_zbuf/interp/texture/shade_write) add ~5ms overhead — disable for clean benchmarks.
+// NOTE: per-pixel timing macros (TACCUM inside the pixel loop) are NOT thread-safe;
+//       enable PROFILE_RENDER only when temporarily switching back to single-threaded builds.
 // #define PROFILE_RENDER
 
 #include <chrono>
@@ -23,6 +25,8 @@ using _ms    = std::chrono::duration<double, std::milli>;
 #include "camera.h"
 #include <algorithm>
 #include "polygon.h"
+#include <QThreadPool>
+#include "tiletask.h"
 
 Rasterizer::Rasterizer(const std::vector<Polygon>& polygons)
     : m_polygons(polygons)
@@ -133,13 +137,13 @@ void Rasterizer::RenderTriangle(const Polygon& p,
                                 const Triangle& t,
                                 std::array<Vertex,3>& proj_verts,
                                 QImage& result) {
-    
+
     // compute bounding box of the triangle
     const float minX = std::min({proj_verts[0].m_pos.x, proj_verts[1].m_pos.x, proj_verts[2].m_pos.x});
     const float maxX = std::max({proj_verts[0].m_pos.x, proj_verts[1].m_pos.x, proj_verts[2].m_pos.x});
     const float minY = std::min({proj_verts[0].m_pos.y, proj_verts[1].m_pos.y, proj_verts[2].m_pos.y});
     const float maxY = std::max({proj_verts[0].m_pos.y, proj_verts[1].m_pos.y, proj_verts[2].m_pos.y});
-    
+
     // does the bounding box go entirely off the screen?
     if (maxX <= 0.f || minX >= SCREEN_WIDTH || maxY <= 0.f || minY >= SCREEN_HEIGHT) return;
 
@@ -248,6 +252,7 @@ void Rasterizer::RenderTriangle(const Polygon& p,
 }
 
 
+
 QImage Rasterizer::RenderScene()
 {
 #ifdef PROFILE_RENDER
@@ -268,33 +273,55 @@ QImage Rasterizer::RenderScene()
     glm::mat4 proj_mat = m_camera.perspProjMatrix();
     TACCUM(matrices, matrices_ms);
 
-    for (Polygon &p : this->m_polygons) {
-        for (const Triangle &t : p.m_tris) {
-            // after this, the single triangle will be projected to screen space, its vertices inside proj_verts.
-            std::array<Vertex, 3> proj_verts;
-            TSTART(proj);
-            Triangle proj_tri = projectTriangleFromWorldtoPixelSpace(proj_mat, view_mat, p, t, proj_verts);
-            TACCUM(proj, projection_ms);
+    // Project and back-face cull all triangles single-threaded before spawning tile tasks.
+    // Tile tasks get read-only access to projTris; waitForDone() ensures the vector outlives them.
+    TSTART(proj);
+    std::vector<ProjTri> projTris;
+    projTris.reserve(1024);
+    for (Polygon& p : m_polygons) {
+        for (const Triangle& t : p.m_tris) {
+            std::array<Vertex,3> pv;
+            projectTriangleFromWorldtoPixelSpace(proj_mat, view_mat, p, t, pv);
 
             // back face culling: screen-space signed area < 0 means front-facing (Y is flipped)
-            float signed_area = (proj_verts[1].m_pos.x - proj_verts[0].m_pos.x) * (proj_verts[2].m_pos.y - proj_verts[0].m_pos.y)
-                              - (proj_verts[1].m_pos.y - proj_verts[0].m_pos.y) * (proj_verts[2].m_pos.x - proj_verts[0].m_pos.x);
+            const float signed_area =
+                (pv[1].m_pos.x - pv[0].m_pos.x) * (pv[2].m_pos.y - pv[0].m_pos.y)
+              - (pv[1].m_pos.y - pv[0].m_pos.y) * (pv[2].m_pos.x - pv[0].m_pos.x);
             if (signed_area >= 0) continue;
 
-            RenderTriangle(p, proj_tri, proj_verts, result);
+            projTris.push_back({&p, pv});
         }
     }
+    TACCUM(proj, projection_ms);
+
+    // Spawn one TileTask per tile. 512/128 = 4 per axis → 16 tasks total.
+    // Each task writes to a disjoint rect of pixelBuf and zbuf — no locks needed anywhere.
+    uint32_t* pixelBuf     = reinterpret_cast<uint32_t*>(result.bits());
+    float*    zbuf         = m_zbuffer.data();
+    const glm::vec4 viewDir = glm::normalize(-m_camera.m_forward);
+    QThreadPool* pool      = QThreadPool::globalInstance();
+
+    const int tilesX = (int)SCREEN_WIDTH  / TILE_SIZE;
+    const int tilesY = (int)SCREEN_HEIGHT / TILE_SIZE;
+    for (int tj = 0; tj < tilesY; ++tj) {
+        for (int ti = 0; ti < tilesX; ++ti) {
+            const int x0 = ti * TILE_SIZE;
+            const int y0 = tj * TILE_SIZE;
+            const int x1 = std::min(x0 + TILE_SIZE, (int)SCREEN_WIDTH);
+            const int y1 = std::min(y0 + TILE_SIZE, (int)SCREEN_HEIGHT);
+            // TileTask is auto-deleted by Qt after run() returns (default QRunnable behaviour).
+            pool->start(new TileTask(x0, y0, x1, y1, pixelBuf, zbuf, &projTris, viewDir));
+        }
+    }
+    pool->waitForDone();
 
 #ifdef PROFILE_RENDER
     LOG("--- Timing breakdown (ms) ---");
     LOG("  setup (zbuf+img):  " << m_timings.setup_ms);
     LOG("  matrices:          " << m_timings.matrices_ms);
     LOG("  projection:        " << m_timings.projection_ms);
-    LOG("  tri_setup:         " << m_timings.tri_setup_ms);
-    LOG("  bary+zbuf:         " << m_timings.bary_zbuf_ms);
-    LOG("  interp:            " << m_timings.interp_ms);
-    LOG("  texture:           " << m_timings.texture_ms);
-    LOG("  shade+write:       " << m_timings.shade_write_ms);
+    // tri_setup/bary_zbuf/interp/texture/shade_write are tracked inside RenderTriangle,
+    // which is no longer called from RenderScene in the tile path — those fields will read 0.
 #endif
 
     return result;

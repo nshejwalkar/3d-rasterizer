@@ -20,6 +20,7 @@ SOURCES += main.cpp\
         mainwindow.cpp \
     polygon.cpp \
     rasterizer.cpp \
+    tiletask.cpp \
     tiny_obj_loader.cc
 
 HEADERS  += mainwindow.h \
@@ -28,6 +29,7 @@ HEADERS  += mainwindow.h \
     debug.h \
     polygon.h \
     rasterizer.h \
+    tiletask.h \
     tiny_obj_loader.h
 
 FORMS    += mainwindow.ui
