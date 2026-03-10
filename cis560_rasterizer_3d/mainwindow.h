@@ -4,6 +4,7 @@
 #include <QMainWindow>
 #include <QImage>
 #include <QGraphicsScene>
+#include <QPoint>
 #include <polygon.h>
 #include <rasterizer.h>
 
@@ -22,6 +23,7 @@ public:
     void DisplayQImage(QImage &i);
 
     void keyPressEvent(QKeyEvent *e);
+    bool eventFilter(QObject *obj, QEvent *event) override;
 
 private slots:
     void on_actionLoad_Scene_triggered();
@@ -38,6 +40,7 @@ private:
     Ui::MainWindow *ui;
     Polygon LoadOBJ(const QString &file, const QString &polyName);
     void LoadSceneFromPath(const QString &filename);
+    void renderAndDisplay();  // render + show, no timing log (used by mouse handlers)
 
     //This is used to display the QImage produced by RenderScene in the GUI
     QGraphicsScene graphics_scene;
@@ -48,6 +51,9 @@ private:
     //The instance of the Rasterizer used to render our scene
     Rasterizer rasterizer;
 
+    // mouse drag state
+    QPoint m_lastMousePos;
+    bool   m_dragging = false;
 };
 
 #endif // MAINWINDOW_H

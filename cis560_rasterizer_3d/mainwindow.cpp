@@ -10,6 +10,8 @@
 #include <iostream>
 #include <QApplication>
 #include <QKeyEvent>
+#include <QMouseEvent>
+#include <QWheelEvent>
 #include <QImageWriter>
 #include <QDebug>
 #include <tiny_obj_loader.h>
@@ -63,6 +65,9 @@ MainWindow::MainWindow(QWidget *parent) :
 {
     ui->setupUi(this);
     setFocusPolicy(Qt::StrongFocus);
+    // Route mouse/wheel events from the QGraphicsView up to our handlers.
+    ui->scene_display->installEventFilter(this);
+    ui->scene_display->setMouseTracking(true);
 
     QString defaultScene = QDir(QCoreApplication::applicationDirPath())
                                .filePath("../../../../scenes/3D_wahoo.json");
@@ -168,6 +173,53 @@ void MainWindow::LoadSceneFromPath(const QString &filename)
     rasterizer = Rasterizer(polygons);
     rendered_image = rasterizer.RenderScene();
     DisplayQImage(rendered_image);
+}
+
+void MainWindow::renderAndDisplay() {
+    rendered_image = rasterizer.RenderScene();
+    DisplayQImage(rendered_image);
+}
+
+bool MainWindow::eventFilter(QObject *obj, QEvent *event) {
+    if (obj != ui->scene_display)
+        return QMainWindow::eventFilter(obj, event);
+
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto *me = static_cast<QMouseEvent*>(event);
+        if (me->button() == Qt::LeftButton) {
+            m_lastMousePos = me->pos();
+            m_dragging = true;
+        }
+        return true;
+    }
+
+    if (event->type() == QEvent::MouseMove && m_dragging) {
+        auto *me = static_cast<QMouseEvent*>(event);
+        const QPoint delta = me->pos() - m_lastMousePos;
+        m_lastMousePos = me->pos();
+        // 50 pixels of drag = one TRANSLATE_STEP of camera movement
+        const float sensitivity = TRANSLATE_STEP / 50.f;
+        rasterizer.m_camera.translateX( delta.x() * sensitivity);
+        rasterizer.m_camera.translateY(-delta.y() * sensitivity);  // screen Y is flipped vs world Y
+        renderAndDisplay();
+        return true;
+    }
+
+    if (event->type() == QEvent::MouseButtonRelease) {
+        m_dragging = false;
+        return true;
+    }
+
+    if (event->type() == QEvent::Wheel) {
+        auto *we = static_cast<QWheelEvent*>(event);
+        // angleDelta().y() is 120 per notch; map each notch to one TRANSLATE_STEP forward/back
+        const float steps = we->angleDelta().y() / 120.f;
+        rasterizer.m_camera.translateZ(steps * TRANSLATE_STEP);
+        renderAndDisplay();
+        return true;
+    }
+
+    return QMainWindow::eventFilter(obj, event);
 }
 
 void MainWindow::on_actionLoad_Scene_triggered()
