@@ -2,6 +2,7 @@
 #include "ui_mainwindow.h"
 #include <QPixmap>
 #include <QFileDialog>
+#include <QFileInfo>
 #include <QTextStream>
 #include <QJsonObject>
 #include <QJsonDocument>
@@ -36,8 +37,8 @@ void MainWindow::keyPressEvent(QKeyEvent *e)
     case Qt::Key_E:  rasterizer.m_camera.translateY(+TRANSLATE_STEP); break;
 
     // rotate
-    case Qt::Key_Up:    rasterizer.m_camera.rotateX(-ROTATE_STEP); break;
-    case Qt::Key_Down:  rasterizer.m_camera.rotateX(+ROTATE_STEP); break;
+    case Qt::Key_Up:    rasterizer.m_camera.rotateX(+ROTATE_STEP); break;
+    case Qt::Key_Down:  rasterizer.m_camera.rotateX(-ROTATE_STEP); break;
     case Qt::Key_Left:  rasterizer.m_camera.rotateY(+ROTATE_STEP); break;
     case Qt::Key_Right: rasterizer.m_camera.rotateY(-ROTATE_STEP); break;
     case Qt::Key_Z:     rasterizer.m_camera.rotateZ(+ROTATE_STEP); break;
@@ -46,11 +47,12 @@ void MainWindow::keyPressEvent(QKeyEvent *e)
 
     auto start = std::chrono::high_resolution_clock::now();
     rendered_image = rasterizer.RenderScene();
-    DisplayQImage(rendered_image);
     auto end = std::chrono::high_resolution_clock::now();
+    DisplayQImage(rendered_image);
 
     std::chrono::duration<double, std::milli> duration = end - start;
-    LOG(duration.count());
+    double fps = 1000.0 / duration.count();
+    LOG(duration.count() << " ms | " << fps << " fps");
 }
 
 
@@ -61,6 +63,18 @@ MainWindow::MainWindow(QWidget *parent) :
 {
     ui->setupUi(this);
     setFocusPolicy(Qt::StrongFocus);
+
+    QString defaultScene = QDir(QCoreApplication::applicationDirPath())
+                               .filePath("../../../../scenes/3D_wahoo.json");
+    defaultScene = QDir::cleanPath(defaultScene);
+    if (QFileInfo::exists(defaultScene)) {
+        LoadSceneFromPath(defaultScene);
+        // position as if W pressed 15x, E pressed 6x
+        for (int i = 0; i < 15; i++) rasterizer.m_camera.translateZ(+TRANSLATE_STEP);
+        for (int i = 0; i < 6;  i++) rasterizer.m_camera.translateY(+TRANSLATE_STEP);
+        rendered_image = rasterizer.RenderScene();
+        DisplayQImage(rendered_image);
+    }
 }
 
 MainWindow::~MainWindow()
@@ -76,11 +90,10 @@ void MainWindow::DisplayQImage(QImage &i)
     ui->scene_display->setScene(&graphics_scene);
 }
 
-void MainWindow::on_actionLoad_Scene_triggered()
+void MainWindow::LoadSceneFromPath(const QString &filename)
 {
     std::vector<Polygon> polygons;
 
-    QString filename = QFileDialog::getOpenFileName(0, QString("Load Scene File"), QDir::currentPath().append(QString("../..")), QString("*.json"));
     int i = filename.length() - 1;
     while(QString::compare(filename.at(i), QChar('/')) != 0)
     {
@@ -96,7 +109,6 @@ void MainWindow::on_actionLoad_Scene_triggered()
     QByteArray file_data = file.readAll();
 
     QJsonDocument jdoc(QJsonDocument::fromJson(file_data));
-    //Read the mesh data in the file
     QJsonArray objects = jdoc.object()["objects"].toArray();
     for(int i = 0; i < objects.size(); i++)
     {
@@ -104,7 +116,6 @@ void MainWindow::on_actionLoad_Scene_triggered()
         std::vector<glm::vec3> vert_col;
         QJsonObject obj = objects[i].toObject();
         QString type = obj["type"].toString();
-        // Custom Polygon case
         if(QString::compare(type, QString("custom")) == 0)
         {
             QString name = obj["name"].toString();
@@ -125,7 +136,6 @@ void MainWindow::on_actionLoad_Scene_triggered()
             Polygon p(name, vert_pos, vert_col);
             polygons.push_back(p);
         }
-        // Regular Polygon case
         else if(QString::compare(type, QString("regular")) == 0)
         {
             QString name = obj["name"].toString();
@@ -140,28 +150,31 @@ void MainWindow::on_actionLoad_Scene_triggered()
             Polygon p(name, sides, color, pos, rot, scale);
             polygons.push_back(p);
         }
-        // OBJ file case
         else if(QString::compare(type, QString("obj")) == 0)
         {
             QString name = obj["name"].toString();
-            QString filename = local_path;
-            filename.append(obj["filename"].toString());
-            Polygon p = LoadOBJ(filename, name);
-            QString texPath = local_path;
-            texPath.append(obj["texture"].toString());
+            QString objPath = local_path + obj["filename"].toString();
+            Polygon p = LoadOBJ(objPath, name);
+            QString texPath = local_path + obj["texture"].toString();
             p.SetTexture(new QImage(texPath));
             if(obj.contains(QString("normalMap")))
             {
-                p.SetNormalMap(new QImage(local_path.append(obj["normalMap"].toString())));
+                p.SetNormalMap(new QImage(local_path + obj["normalMap"].toString()));
             }
             polygons.push_back(p);
         }
     }
 
     rasterizer = Rasterizer(polygons);
-
     rendered_image = rasterizer.RenderScene();
     DisplayQImage(rendered_image);
+}
+
+void MainWindow::on_actionLoad_Scene_triggered()
+{
+    QString filename = QFileDialog::getOpenFileName(0, QString("Load Scene File"), QDir::currentPath().append(QString("../..")), QString("*.json"));
+    if (filename.isEmpty()) return;
+    LoadSceneFromPath(filename);
 }
 
 
@@ -267,6 +280,23 @@ void MainWindow::on_actionEquilateral_Triangle_triggered()
 
     rendered_image = rasterizer.RenderScene();
     DisplayQImage(rendered_image);
+}
+
+void MainWindow::on_actionBenchmark_triggered()
+{
+    const int NUM_RENDERS = 100;
+    double total_ms = 0.0;
+    for (int i = 0; i < NUM_RENDERS; i++) {
+        auto start = std::chrono::high_resolution_clock::now();
+        rendered_image = rasterizer.RenderScene();
+        auto end = std::chrono::high_resolution_clock::now();
+        std::chrono::duration<double, std::milli> duration = end - start;
+        total_ms += duration.count();
+    }
+    DisplayQImage(rendered_image);
+    double avg_ms = total_ms / NUM_RENDERS;
+    double avg_fps = 1000.0 / avg_ms;
+    LOG("Benchmark (" << NUM_RENDERS << " renders): avg " << avg_ms << " ms | " << avg_fps << " fps");
 }
 
 void MainWindow::on_actionQuit_Esc_triggered()

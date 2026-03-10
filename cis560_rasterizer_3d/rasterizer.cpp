@@ -214,7 +214,7 @@ QImage Rasterizer::RenderScene()
 
     result.fill(qRgb(0.f, 0.f, 0.f));
 
-    std::cout << "rerendered" << std::endl;
+    // std::cout << "rerendered" << std::endl;
     // printCamera(m_camera);
     glm::mat4 view_mat = m_camera.viewMatrix();
     glm::mat4 proj_mat = m_camera.perspProjMatrix();

@@ -30,11 +30,14 @@ private slots:
 
     void on_actionEquilateral_Triangle_triggered();
 
+    void on_actionBenchmark_triggered();
+
     void on_actionQuit_Esc_triggered();
 
 private:
     Ui::MainWindow *ui;
     Polygon LoadOBJ(const QString &file, const QString &polyName);
+    void LoadSceneFromPath(const QString &filename);
 
     //This is used to display the QImage produced by RenderScene in the GUI
     QGraphicsScene graphics_scene;

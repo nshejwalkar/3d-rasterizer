@@ -62,6 +62,7 @@
      <string>Scenes</string>
     </property>
     <addaction name="actionEquilateral_Triangle"/>
+    <addaction name="actionBenchmark"/>
    </widget>
    <addaction name="menuFile"/>
    <addaction name="menuScenes"/>
@@ -94,6 +95,11 @@
   <action name="actionEquilateral_Triangle">
    <property name="text">
     <string>Equilateral Triangle</string>
+   </property>
+  </action>
+  <action name="actionBenchmark">
+   <property name="text">
+    <string>Benchmark (100 Renders)</string>
    </property>
   </action>
   <action name="actionQuit_Esc">
