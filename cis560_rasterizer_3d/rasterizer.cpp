@@ -144,13 +144,35 @@ void Rasterizer::RenderTriangle(const Polygon& p,
     if (maxX <= 0.f || minX >= SCREEN_WIDTH || maxY <= 0.f || minY >= SCREEN_HEIGHT) return;
 
     TSTART(tsetup);
-    Vertex vert0 = proj_verts[0];
-    Vertex vert1 = proj_verts[1];
-    Vertex vert2 = proj_verts[2];
+    const Vertex& v0 = proj_verts[0];
+    const Vertex& v1 = proj_verts[1];
+    const Vertex& v2 = proj_verts[2];
 
-    std::array<Segment, 3> segments = {Segment(vert0, vert1),
-                                       Segment(vert0, vert2),
-                                       Segment(vert1, vert2)};
+    // Edge-function rasterization: replaces scanline intersection + xLeft/xRight logic.
+    // For edge vi→vj:  E(P) = A*P.x + B*P.y + C
+    //   A = vi.y - vj.y,  B = vj.x - vi.x,  C = -(A*vi.x + B*vi.y)
+    // Incremental stepping:  E(x+1,y) = E(x,y)+A;  E(x,y+1) = E(x,y)+B  — only additions in the inner loop.
+    const float A01 = v0.m_pos.y - v1.m_pos.y,  B01 = v1.m_pos.x - v0.m_pos.x;
+    const float A12 = v1.m_pos.y - v2.m_pos.y,  B12 = v2.m_pos.x - v1.m_pos.x;
+    const float A20 = v2.m_pos.y - v0.m_pos.y,  B20 = v0.m_pos.x - v2.m_pos.x;
+    // No C constants — edge functions seeded vertex-relative (see row_e init below) to avoid
+    // catastrophic cancellation when summing O(512²) terms that nearly cancel to a small value.
+    // For a small triangle (far from camera), the true e ≈ 0.01 but old-form error ≈ 1e-4 → sign flip → black patches.
+
+    // S = E01(v2) = signed parallelogram area.  Negative for front-facing (CW) triangles in screen space.
+    // Barycentric weights fall directly out of edge values:  s1=E12/S (v0), s2=E20/S (v1), s3=E01/S (v2).
+    // Fold rcpS/z_i into per-triangle constants rSz_i — saves 3 divisions per pixel vs computing s_i/z_i separately.
+    // Also vertex-relative to avoid the same cancellation issue.
+    const float S    = A01*(v2.m_pos.x - v0.m_pos.x) + B01*(v2.m_pos.y - v0.m_pos.y);
+    const float rSz0 = 1.f / (S * v0.m_pos.z);  // rcpS / z0
+    const float rSz1 = 1.f / (S * v1.m_pos.z);  // rcpS / z1
+    const float rSz2 = 1.f / (S * v2.m_pos.z);  // rcpS / z2
+
+    // Top-left fill rule intentionally omitted for now.
+    // Incremental float stepping accumulates ~3e-5 error over 512 steps, which exceeds the -1e-5 bias
+    // and causes boundary pixels to be skipped by the TL-edge triangle → black seam lines on symmetric meshes.
+    // With z-buffer + opaque rendering, double-drawing shared edges from both adjacent triangles is harmless.
+    // Re-add with a proper float tolerance (> max accumulated step error) when implementing tile multithreading.
     TACCUM(tsetup, tri_setup_ms);
 
     // Cache raw pointers once per triangle — avoids Qt per-pixel overhead on texture reads and pixel writes.
@@ -161,56 +183,51 @@ void Rasterizer::RenderTriangle(const Polygon& p,
     const int texW = p.mp_texture ? p.mp_texture->width()  : 0;
     const int texH = p.mp_texture ? p.mp_texture->height() : 0;
 
-    // Lighting direction is constant for the entire triangle
+    // Lighting direction is constant for the entire triangle.
     const glm::vec4 viewDir = glm::normalize(-m_camera.m_forward);
 
-    // does the bounding box go partially off the screen?
-    int yStart = std::max(0,                  (int)std::ceil(minY));
-    int yEnd   = std::min((int)SCREEN_HEIGHT, (int)std::ceil(maxY));
+    const int xStart = std::max(0,                  (int)std::ceil(minX));
+    const int xEnd   = std::min((int)SCREEN_WIDTH,  (int)std::ceil(maxX));
+    const int yStart = std::max(0,                  (int)std::ceil(minY));
+    const int yEnd   = std::min((int)SCREEN_HEIGHT, (int)std::ceil(maxY));
 
-    for (int scanline = yStart; scanline < yEnd; scanline++) {
-        float xLeft = SCREEN_WIDTH;
-        float xRight = 0.f;
+    // Seed edge functions vertex-relative: E_ij(xStart,yStart) = A*(xStart-vi.x) + B*(yStart-vi.y).
+    // Keeps intermediate values O(screen_size) instead of O(screen_size²), eliminating cancellation error.
+    float row_e01 = A01*(xStart - v0.m_pos.x) + B01*(yStart - v0.m_pos.y);
+    float row_e12 = A12*(xStart - v1.m_pos.x) + B12*(yStart - v1.m_pos.y);
+    float row_e20 = A20*(xStart - v2.m_pos.x) + B20*(yStart - v2.m_pos.y);
 
-        for (const Segment& segment : segments) {
-            float xInt;
-            if (segment.checkIntersection(scanline, &xInt)) {
-                if (minX <= xInt && xInt <= maxX) {
-                    xLeft = std::min(xLeft, xInt);
-                    xRight = std::max(xRight, xInt);
-                }
-            }
-        }
+    for (int y = yStart; y < yEnd; ++y, row_e01 += B01, row_e12 += B12, row_e20 += B20) {
+        float e01 = row_e01, e12 = row_e12, e20 = row_e20;
+        for (int x = xStart; x < xEnd; ++x, e01 += A01, e12 += A12, e20 += A20) {
 
-        // fill in all pixels in between xLeft and xRight
-        int xStart = (int)std::ceil(xLeft);  // should round up to nearest int
-        int xEnd = (int)std::ceil(xRight);
-        // the bounding box could have been partially outside the screen, so one of these could be outside as well
-        xStart = std::max(0, xStart);
-        xEnd = std::min((int)SCREEN_WIDTH, xEnd);
+            // Half-space test: inside if all edge functions <= 0 (CW, S<0).
+            if (e01 > 0.f || e12 > 0.f || e20 > 0.f) continue;
 
-        for (int x_i = xStart; x_i < xEnd; x_i++) {
-
-            // BarycentricWeights bw = ComputeBarycentricWeights(p, t, glm::vec2(x_i, scanline));
-            // FOR 3D: compute cand_z using bw
+            // Barycentric weights directly from edge values — no sub-triangle area calls.
+            // ws_i = s_i/z_i = (E_i/S)/z_i = E_i * rSz_i  (rSz_i is precomputed per-triangle).
             TSTART(tbary);
-            const BarycentricWeights pc_bw = perspectiveCorrectBarycentricWeights(t, proj_verts, glm::vec2(x_i, scanline));
-            const bool z_pass = ConsultAndWriteToZBuffer(x_i, scanline, pc_bw.pc_z);
+            const float ws1 = e12 * rSz0;  // weight for v0, z-divided
+            const float ws2 = e20 * rSz1;  // weight for v1, z-divided
+            const float ws3 = e01 * rSz2;  // weight for v2, z-divided
+            const float pc_z = 1.f / (ws1 + ws2 + ws3);
+            const bool z_pass = ConsultAndWriteToZBuffer(x, y, pc_z);
             TACCUM(tbary, bary_zbuf_ms);
             if (!z_pass) continue;
 
+            // Perspective-correct attribute interpolation — inlined (no function-call overhead).
             TSTART(tinterp);
-            float u =          perspectiveCorrectInterpolateAttrib(vert0.m_uv[0], vert1.m_uv[0], vert2.m_uv[0], pc_bw);
-            float v =          perspectiveCorrectInterpolateAttrib(vert0.m_uv[1], vert1.m_uv[1], vert2.m_uv[1], pc_bw);
-            glm::vec4 normal = perspectiveCorrectInterpolateAttrib(vert0.m_normal, vert1.m_normal, vert2.m_normal, pc_bw);
+            const float u      = pc_z * (v0.m_uv[0]*ws1 + v1.m_uv[0]*ws2 + v2.m_uv[0]*ws3);
+            const float v_tex  = pc_z * (v0.m_uv[1]*ws1 + v1.m_uv[1]*ws2 + v2.m_uv[1]*ws3);
+            const glm::vec4 normal = pc_z * (v0.m_normal*ws1 + v1.m_normal*ws2 + v2.m_normal*ws3);
             TACCUM(tinterp, interp_ms);
 
             TSTART(ttex);
-            float lambda = glm::clamp(glm::dot(normal, viewDir), 0.f, 1.f)*0.7 + 0.3;
+            const float lambda = glm::clamp(glm::dot(normal, viewDir), 0.f, 1.f)*0.7f + 0.3f;
             glm::vec3 color;
             if (texBits) {
-                const int X = (int)glm::min(texW * u,           (float)(texW - 1));
-                const int Y = (int)glm::min(texH * (1.0f - v),  (float)(texH - 1));
+                const int X = (int)glm::min(texW * u,              (float)(texW - 1));
+                const int Y = (int)glm::min(texH * (1.0f - v_tex), (float)(texH - 1));
                 const QRgb rgb = texBits[Y * texW + X];
                 color = glm::vec3(qRed(rgb), qGreen(rgb), qBlue(rgb));
             } else {
@@ -224,7 +241,7 @@ void Rasterizer::RenderTriangle(const Polygon& p,
             const int r = std::clamp((int)(color[0] + 0.5f), 0, 255);
             const int g = std::clamp((int)(color[1] + 0.5f), 0, 255);
             const int b = std::clamp((int)(color[2] + 0.5f), 0, 255);
-            pixelBuf[scanline * (int)SCREEN_WIDTH + x_i] = 0xFF000000u | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
+            pixelBuf[y * (int)SCREEN_WIDTH + x] = 0xFF000000u | (uint32_t(r) << 16) | (uint32_t(g) << 8) | uint32_t(b);
             TACCUM(twrite, shade_write_ms);
         }
     }
